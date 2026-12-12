@@ -2,17 +2,17 @@ import json
 import logging
 from typing import Optional
 
-import smart_open
-
-from deepcell_imaging.gcp_batch_jobs import (
-    apply_cloud_logs_policy,
+from gbatchkit.jobs import (
+    apply_cloud_log_policy,
     apply_allocation_policy,
     add_attached_disk,
-    add_task_volume,
-    set_task_environment_variable,
+    add_job_storage_volume,
+    set_job_environment_variable,
     add_networking_interface,
     add_service_account,
+    prepare_multitask_job,
 )
+
 from deepcell_imaging.gcp_batch_jobs.types import (
     PreprocessArgs,
     PredictArgs,
@@ -60,11 +60,7 @@ BASE_MULTITASK_TEMPLATE = """
 logger = logging.getLogger(__name__)
 
 
-def create_segmenting_runnable(
-    container_image: str,
-    phase: str,
-    tasks_uris: dict[str, tuple[list, str]],
-):
+def create_segmenting_runnable(container_image: str, phase: str):
     if phase not in [
         "preprocess",
         "predict",
@@ -75,14 +71,13 @@ def create_segmenting_runnable(
     ]:
         raise ValueError(f"Invalid phase: {phase}")
 
+    # The task arguments are provided via GBATCHKIT_ARGS_PATH, which
+    # prepare_multitask_job sets on each runnable.
     return {
         "container": {
             "imageUri": container_image,
             "entrypoint": "python",
-            "commands": [
-                f"scripts/{phase}.py",
-                f"--tasks_spec_uri={tasks_uris[phase][1]}",
-            ],
+            "commands": [f"scripts/{phase}.py"],
         }
     }
 
@@ -234,14 +229,6 @@ def make_segment_visualize_tasks(
     return visualize_tasks
 
 
-def upload_tasks(
-    tasks: dict[str, tuple[list, str]],
-):
-    for phase_tasks, upload_uri in tasks.values():
-        with smart_open.open(upload_uri, "w") as f:
-            json.dump([task.model_dump() for task in phase_tasks], f)
-
-
 def build_segment_job_tasks(
     region: str,
     container_image: str,
@@ -272,47 +259,28 @@ def build_segment_job_tasks(
         tasks, working_directory, bigquery_benchmarking_table
     )
 
-    preprocess_tasks_spec_uri = f"{working_directory}/preprocess_tasks.json"
-    predict_tasks_spec_uri = f"{working_directory}/predict_tasks.json"
-    postprocess_tasks_spec_uri = f"{working_directory}/postprocess_tasks.json"
-    geojson_tasks_spec_uri = f"{working_directory}/geojson_tasks.json"
-    gather_benchmark_tasks_spec_uri = f"{working_directory}/gather_benchmark_tasks.json"
-
-    phase_task_defs = {
-        "preprocess": (preprocess_tasks, preprocess_tasks_spec_uri),
-        "predict": (predict_tasks, predict_tasks_spec_uri),
-        "postprocess": (postprocess_tasks, postprocess_tasks_spec_uri),
-        "predictions-to-geojson": (geojson_tasks, geojson_tasks_spec_uri),
-        "gather-benchmark": (gather_benchmark_tasks, gather_benchmark_tasks_spec_uri),
-    }
+    # One runnable per phase, with the matching tasks (one per image).
+    phases = [
+        ("preprocess", preprocess_tasks),
+        ("predict", predict_tasks),
+        ("postprocess", postprocess_tasks),
+        ("predictions-to-geojson", geojson_tasks),
+        ("gather-benchmark", gather_benchmark_tasks),
+    ]
 
     if visualize:
         visualize_tasks = make_segment_visualize_tasks(
             tasks, working_directory, "input_channels"
         )
-        visualize_tasks_spec_uri = f"{working_directory}/visualize_tasks.json"
-        phase_task_defs["visualize"] = (visualize_tasks, visualize_tasks_spec_uri)
+        phases.append(("visualize", visualize_tasks))
 
     json_str = BASE_MULTITASK_TEMPLATE.format(task_count=len(tasks))
 
     job = json.loads(json_str)
 
     job["taskGroups"][0]["taskSpec"]["runnables"] = [
-        create_segmenting_runnable(container_image, "preprocess", phase_task_defs),
-        create_segmenting_runnable(container_image, "predict", phase_task_defs),
-        create_segmenting_runnable(container_image, "postprocess", phase_task_defs),
-        create_segmenting_runnable(
-            container_image, "predictions-to-geojson", phase_task_defs
-        ),
-        create_segmenting_runnable(
-            container_image, "gather-benchmark", phase_task_defs
-        ),
+        create_segmenting_runnable(container_image, phase) for phase, _ in phases
     ]
-
-    if visualize:
-        job["taskGroups"][0]["taskSpec"]["runnables"].append(
-            create_segmenting_runnable(container_image, "visualize", phase_task_defs)
-        )
 
     if not compute_config:
         compute_config = ComputeConfig(
@@ -327,7 +295,7 @@ def build_segment_job_tasks(
         region,
         compute_config,
     )
-    apply_cloud_logs_policy(job)
+    apply_cloud_log_policy(job)
 
     # Set boot disk size based on the largest input image.
     # The largest intermediate file (raw predictions) has 4 float64s per pixel.
@@ -339,8 +307,8 @@ def build_segment_job_tasks(
     volume_name = "deepcell-workspace"
     tmp_dir = "/mnt/disks/deepcell-workspace"
     add_attached_disk(job, volume_name, size_in_bytes // 1024 // 1024 // 1024)
-    add_task_volume(job, tmp_dir, volume_name)
-    set_task_environment_variable(job, "TMPDIR", tmp_dir)
+    add_job_storage_volume(job, tmp_dir, volume_name)
+    set_job_environment_variable(job, "TMPDIR", tmp_dir)
 
     if networking_interface:
         add_networking_interface(job, networking_interface)
@@ -351,7 +319,16 @@ def build_segment_job_tasks(
     if config:
         job.update(config)
 
-    return {"job_definition": job, "tasks": phase_task_defs}
+    # Writes one tasks file per runnable to the working directory, and points
+    # each runnable at its file with GBATCHKIT_ARGS_PATH. Must happen after all
+    # the runnables are in place.
+    prepare_multitask_job(
+        job,
+        working_directory,
+        runnable_tasks=[phase_tasks for _, phase_tasks in phases],
+    )
+
+    return {"job_definition": job}
 
 
 def make_segmentation_tasks(image_names, npz_root, npz_names, masks_output_root):

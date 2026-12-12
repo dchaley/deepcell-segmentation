@@ -4,7 +4,11 @@ from deepcell_imaging.gcp_batch_jobs.segment import (
     build_segment_job_tasks,
     make_segmentation_tasks,
 )
-from deepcell_imaging.gcp_batch_jobs.types import SegmentationTask
+from deepcell_imaging.gcp_batch_jobs.types import (
+    NetworkInterfaceConfig,
+    SegmentationTask,
+    ServiceAccountConfig,
+)
 
 
 @patch(
@@ -43,7 +47,8 @@ def test_make_segmentation_tasks(_mock_npz_headers):
     ]
 
 
-def test_build_segment_job_tasks():
+@patch("gbatchkit.jobs.write_tasks")
+def test_build_segment_job_tasks(_mock_write_tasks):
     args = {
         "region": "a-region",
         "container_image": "an-image",
@@ -75,39 +80,51 @@ def test_build_segment_job_tasks():
                             "container": {
                                 "imageUri": "an-image",
                                 "entrypoint": "python",
-                                "commands": ["scripts/preprocess.py", ANY],
-                            }
+                                "commands": ["scripts/preprocess.py"],
+                            },
+                            "environment": {
+                                "variables": {"GBATCHKIT_ARGS_PATH": ANY},
+                            },
                         },
                         {
                             "container": {
                                 "imageUri": "an-image",
                                 "entrypoint": "python",
-                                "commands": ["scripts/predict.py", ANY],
-                            }
+                                "commands": ["scripts/predict.py"],
+                            },
+                            "environment": {
+                                "variables": {"GBATCHKIT_ARGS_PATH": ANY},
+                            },
                         },
                         {
                             "container": {
                                 "imageUri": "an-image",
                                 "entrypoint": "python",
-                                "commands": ["scripts/postprocess.py", ANY],
-                            }
+                                "commands": ["scripts/postprocess.py"],
+                            },
+                            "environment": {
+                                "variables": {"GBATCHKIT_ARGS_PATH": ANY},
+                            },
                         },
                         {
                             "container": {
                                 "imageUri": "an-image",
                                 "entrypoint": "python",
-                                "commands": [
-                                    "scripts/predictions-to-geojson.py",
-                                    ANY,
-                                ],
-                            }
+                                "commands": ["scripts/predictions-to-geojson.py"],
+                            },
+                            "environment": {
+                                "variables": {"GBATCHKIT_ARGS_PATH": ANY},
+                            },
                         },
                         {
                             "container": {
                                 "imageUri": "an-image",
                                 "entrypoint": "python",
-                                "commands": ["scripts/gather-benchmark.py", ANY],
-                            }
+                                "commands": ["scripts/gather-benchmark.py"],
+                            },
+                            "environment": {
+                                "variables": {"GBATCHKIT_ARGS_PATH": ANY},
+                            },
                         },
                     ],
                     "computeResource": {
@@ -165,5 +182,98 @@ def test_build_segment_job_tasks():
     ] == {
         "imageUri": "an-image",
         "entrypoint": "python",
-        "commands": ["scripts/visualize.py", ANY],
+        "commands": ["scripts/visualize.py"],
     }
+
+
+@patch("gbatchkit.jobs.write_tasks")
+def test_segment_job_invariants(mock_write_tasks):
+    """The Batch settings that must not change when swapping job helpers."""
+    segmentation_tasks = [
+        SegmentationTask(
+            input_channels_path=f"/channels/path/{i}",
+            image_name=f"image-{i}",
+            input_image_rows=1000,
+            input_image_cols=2000,
+        )
+        for i in range(3)
+    ]
+    job = build_segment_job_tasks(
+        region="a-region",
+        container_image="an-image",
+        model_path="a-model",
+        model_hash="a-hash",
+        tasks=segmentation_tasks,
+        compartment="both",
+        working_directory="gs://bucket/jobs/a-job",
+        visualize=True,
+        bigquery_benchmarking_table="a-table",
+        networking_interface=NetworkInterfaceConfig(
+            network="a-network", subnetwork="a-subnet", no_external_ip_address=True
+        ),
+        service_account=ServiceAccountConfig(email="sa@example.com", scopes=["s1"]),
+    )["job_definition"]
+
+    group = job["taskGroups"][0]
+    spec = group["taskSpec"]
+
+    # Task group shape.
+    assert group["taskCount"] == 3
+    assert group["taskCountPerNode"] == 1
+    assert group["parallelism"] == 1
+
+    # Memory and retry behavior.
+    assert spec["computeResource"] == {"memoryMib": 26000}
+    assert spec["maxRetryCount"] == 3
+    assert spec["lifecyclePolicies"] == [
+        {"action": "RETRY_TASK", "actionCondition": {"exitCodes": [50001]}}
+    ]
+
+    # Workspace disk, volume, and TMPDIR.
+    # 1000 * 2000 px * 8 bytes * 4 arrays is well under 1 GiB: the disk is 1 GB.
+    assert job["allocationPolicy"]["instances"][0]["policy"]["disks"] == [
+        {
+            "deviceName": "deepcell-workspace",
+            "newDisk": {"type": "pd-balanced", "sizeGb": 1},
+        }
+    ]
+    assert spec["volumes"] == [
+        {
+            "mountPath": "/mnt/disks/deepcell-workspace",
+            "deviceName": "deepcell-workspace",
+        }
+    ]
+    assert spec["environment"] == {
+        "variables": {"TMPDIR": "/mnt/disks/deepcell-workspace"}
+    }
+
+    # Network and service account.
+    assert job["allocationPolicy"]["network"] == {
+        "networkInterfaces": [
+            {
+                "network": "a-network",
+                "subnetwork": "a-subnet",
+                "no_external_ip_address": True,
+            }
+        ]
+    }
+    assert job["allocationPolicy"]["serviceAccount"] == {
+        "email": "sa@example.com",
+        "scopes": ["s1"],
+    }
+
+    # One tasks file per runnable, each with its own GBATCHKIT_ARGS_PATH.
+    runnables = spec["runnables"]
+    assert len(runnables) == 6
+    args_paths = [
+        r["environment"]["variables"]["GBATCHKIT_ARGS_PATH"] for r in runnables
+    ]
+    assert len(set(args_paths)) == 6
+    assert all(
+        "--tasks_spec_uri" not in arg
+        for r in runnables
+        for arg in r["container"]["commands"]
+    )
+    assert mock_write_tasks.call_count == 6
+    assert [c.args[1] for c in mock_write_tasks.call_args_list] == args_paths
+    assert all(len(c.args[0]) == 3 for c in mock_write_tasks.call_args_list)

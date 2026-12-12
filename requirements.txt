@@ -5,6 +5,7 @@ gs-fastcopy
 imagecodecs
 JSON-log-formatter
 numpy
+gbatchkit==1.0a11
 pydantic
 pytest
 rasterio

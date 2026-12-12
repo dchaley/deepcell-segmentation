@@ -8,6 +8,7 @@ the subsequent QuPath job.
 ℹ NOTE: This script assumes the input images have already been converted to
 intermediate numpy files.
 """
+
 import argparse
 import datetime
 import json
@@ -18,11 +19,10 @@ import smart_open
 from google.cloud import storage
 
 import deepcell_imaging.gcp_logging
-from deepcell_imaging.gcp_batch_jobs import submit_job
+from gbatchkit.jobs import submit_job
 from deepcell_imaging.gcp_batch_jobs.segment import (
     make_segmentation_tasks,
     build_segment_job_tasks,
-    upload_tasks,
 )
 from deepcell_imaging.gcp_batch_jobs.types import EnvironmentConfig
 from deepcell_imaging.utils.cmdline import (
@@ -123,9 +123,6 @@ def main():
         networking_interface=env_config.networking_interface,
         visualize=args.visualize,
     )
-
-    logger.info("Uploading task files")
-    upload_tasks(job["tasks"])
 
     logger.info("Submitting job to Batch")
     job_json = job["job_definition"]

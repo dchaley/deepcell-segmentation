@@ -1,11 +1,13 @@
 import argparse
 import json
 import os
+import sys
 from typing import TypeVar, Type
 
 import smart_open
+from gbatchkit import inputs as gbatchkit_inputs
+from gbatchkit import types as gbatchkit_types
 
-from deepcell_imaging.gcp_batch_jobs import get_batch_indexed_task, ComputeConfig
 from deepcell_imaging.gcp_batch_jobs.types import EnvironmentConfig
 
 ArgType = TypeVar("ArgType")
@@ -14,14 +16,9 @@ ArgType = TypeVar("ArgType")
 def get_task_arguments(
     task_name, args_cls: Type[ArgType]
 ) -> tuple[ArgType, EnvironmentConfig]:
+    # gbatchkit doesn't know about the environment config, so read that here
+    # and hand the remaining arguments to gbatchkit.
     parser = argparse.ArgumentParser(task_name, add_help=False)
-
-    parser.add_argument(
-        "--tasks_spec_uri",
-        help="URI to a JSON file containing a list of task parameters. Specify this, OR, the individual parameters.",
-        type=str,
-        required=False,
-    )
     parser.add_argument(
         "--env_config_uri",
         help="URI to a JSON file containing environment configuration",
@@ -33,34 +30,18 @@ def get_task_arguments(
 
     # If needed, we could change this to act on an args list passed
     # as a parameter, instead of just using implicit sys.argv
-    parsed_args, args_remainder = parser.parse_known_args()
+    parsed_args, args_remainder = parser.parse_known_args(sys.argv[1:])
 
     if parsed_args.env_config_uri:
         with smart_open.open(parsed_args.env_config_uri, "r") as env_config_file:
             env_config = EnvironmentConfig(**json.load(env_config_file))
 
-    if parsed_args.tasks_spec_uri:
-        if len(args_remainder) > 0:
-            raise ValueError("Either pass --tasks_spec_uri alone, or not at all")
-
-        return get_batch_indexed_task(parsed_args.tasks_spec_uri, args_cls), env_config
-    else:
-        model_fields = args_cls.model_fields
-
-        parser = argparse.ArgumentParser(task_name, parents=[parser])
-
-        for key in model_fields.keys():
-            field = model_fields[key]
-            parser.add_argument(
-                f"--{key}",
-                help=field.description,
-                type=field.annotation,
-                required=field.is_required(),
-            )
-
-        parsed_args = parser.parse_args(args_remainder)
-        kwargs = {k: v for k, v in vars(parsed_args).items() if v is not None}
-        return args_cls(**kwargs), env_config
+    # In Batch, no flags are passed: gbatchkit reads the task from the file at
+    # GBATCHKIT_ARGS_PATH. Locally, the plain flags are parsed.
+    task_args = gbatchkit_inputs.get_task_arguments(
+        task_args_cls=args_cls, args=args_remainder, task_name=task_name
+    )
+    return task_args, env_config
 
 
 def add_dataset_parameters(
@@ -159,47 +140,14 @@ def get_dataset_paths(args) -> dict:
 
 # Parse strings in the format:
 # machine_type:provisioning_model+accelerator_type:accelerator_count
-# where each part is optional.
+# where each part is optional. See gbatchkit.types.parse_compute_config.
 #
-# Defaults:
-#   - machine_type: n1-standard-8
-#   - provisioning_model: SPOT
-#   - accelerator_type: nvidia-tesla-t4
-#   - accelerator_count: 1
-def parse_compute_config(compute_str: str) -> ComputeConfig:
-    compute_parts = compute_str.split("+")
+# Unlike gbatchkit, a missing machine type defaults to n1-standard-4.
+DEFAULT_MACHINE_TYPE = "n1-standard-4"
 
-    if len(compute_parts) == 1:
-        compute_parts = [compute_parts[0], ""]
 
-    machine_parts = compute_parts[0].split(":")
-    if len(machine_parts) == 1:
-        machine_type = machine_parts[0]
-        provisioning_model = "SPOT"
-    elif len(machine_parts) == 2:
-        machine_type, provisioning_model = machine_parts
-    else:
-        raise ValueError(f"Invalid machine type/provisioning model: {machine_parts}")
-
-    accelerator_parts = compute_parts[1].split(":")
-    if len(accelerator_parts) == 1:
-        accelerator_type = accelerator_parts[0]
-        if accelerator_type:
-            accelerator_count = 1
-        else:
-            accelerator_count = 0
-    elif len(accelerator_parts) == 2:
-        accelerator_type = accelerator_parts[0]
-        accelerator_count = int(accelerator_parts[1] or 0)
-
-        if accelerator_count > 0 and not accelerator_type:
-            raise ValueError(f"Accelerator count specified without accelerator type")
-    else:
-        raise ValueError(f"Invalid accelerator type/count: {accelerator_parts}")
-
-    return ComputeConfig(
-        machine_type=machine_type or "n1-standard-4",
-        provisioning_model=provisioning_model or "SPOT",
-        accelerator_type=accelerator_type or "",
-        accelerator_count=int(accelerator_count or 0),
-    )
+def parse_compute_config(compute_str: str) -> gbatchkit_types.ComputeConfig:
+    machine_type = compute_str.split("+")[0].split(":")[0]
+    if not machine_type:
+        compute_str = DEFAULT_MACHINE_TYPE + compute_str
+    return gbatchkit_types.parse_compute_config(compute_str)

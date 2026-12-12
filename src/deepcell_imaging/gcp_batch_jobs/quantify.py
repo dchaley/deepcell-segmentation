@@ -1,11 +1,11 @@
 import json
 
-from deepcell_imaging.gcp_batch_jobs import (
+from gbatchkit.jobs import (
     apply_allocation_policy,
-    apply_cloud_logs_policy,
+    apply_cloud_log_policy,
     add_attached_disk,
-    add_task_volume,
-    set_task_environment_variable,
+    add_job_storage_volume,
+    set_job_environment_variable,
     add_networking_interface,
     add_service_account,
 )
@@ -123,7 +123,7 @@ def make_quantify_job(
         )
 
     apply_allocation_policy(job, region, compute_config)
-    apply_cloud_logs_policy(job)
+    apply_cloud_log_policy(job)
 
     # We know this is (probably) way too much– but we don't have accurate
     # sizing yet. Come back to this!
@@ -132,8 +132,8 @@ def make_quantify_job(
 
     volume_name = "qupath-workspace"
     add_attached_disk(job, volume_name, size_in_gb)
-    add_task_volume(job, tmp_dir, volume_name)
-    set_task_environment_variable(job, "TMPDIR", tmp_dir)
+    add_job_storage_volume(job, tmp_dir, volume_name)
+    set_job_environment_variable(job, "TMPDIR", tmp_dir)
 
     if networking_interface:
         add_networking_interface(job, networking_interface)
