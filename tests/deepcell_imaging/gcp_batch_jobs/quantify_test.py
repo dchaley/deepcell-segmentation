@@ -1,4 +1,9 @@
-from unittest.mock import ANY, patch
+import json
+from unittest.mock import ANY, MagicMock, patch
+
+import google.auth.credentials
+from gbatchkit.jobs import submit_job
+from google.cloud import batch_v1
 
 from deepcell_imaging.gcp_batch_jobs.quantify import make_quantify_job, DEFAULT_TMP_DIR
 from deepcell_imaging.gcp_batch_jobs.types import EnqueueQuantifyArgs
@@ -90,3 +95,41 @@ def test_make_quantify_job(_patched_open):
         },
         "logsPolicy": {"destination": "CLOUD_LOGGING"},
     }
+
+
+@patch("gbatchkit.jobs.batch_v1.BatchServiceClient")
+def test_quantify_job_batch_schema_and_submit(mock_client_cls):
+    """Validate the generated quantify job against batch_v1.Job and submit_job up to the API call."""
+    mock_client = mock_client_cls.return_value
+    creds = MagicMock(spec=google.auth.credentials.Credentials)
+
+    job = make_quantify_job(
+        region="us-central1",
+        container_image="gcr.io/proj/qupath:latest",
+        args=EnqueueQuantifyArgs(
+            images_path="gs://bucket/images",
+            segmasks_path="gs://bucket/segmasks",
+            project_path="gs://bucket/project",
+            reports_path="gs://bucket/reports",
+            image_filter="a-filter",
+            compute_config="n1-standard-8",
+        ),
+    )
+
+    parsed_job = batch_v1.Job.from_json(json.dumps(job))
+    assert parsed_job.task_groups[0].task_spec.compute_resource.memory_mib == 26000
+
+    submit_job(
+        job,
+        job_id="qupath-test-job",
+        region="us-central1",
+        project="test-project",
+        credentials=creds,
+    )
+
+    mock_client_cls.assert_called_once_with(credentials=creds)
+    mock_client.create_job.assert_called_once()
+    request = mock_client.create_job.call_args.kwargs["request"]
+    assert request.parent == "projects/test-project/locations/us-central1"
+    assert request.job_id == "qupath-test-job"
+    assert request.job == parsed_job
