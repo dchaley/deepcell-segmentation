@@ -25,7 +25,7 @@ jobs:
           pip install 'numpy<2' 'Cython<3' setuptools wheel
           pip install pytest pydantic 'smart_open[gcs]' google-cloud-storage \
             scipy scikit-image tifffile pandas JSON-log-formatter
-          pip install --pre gbatchkit
+          pip install --pre gbatchkit==1.0a11
           pip install --no-deps --no-build-isolation -e .
 
       - name: Run tests
