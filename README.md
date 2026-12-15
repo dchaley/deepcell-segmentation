@@ -1,6 +1,6 @@
 # Cloud DeepCell – Scaling Image Analysis
 
-This repository contains our tools & research for running [DeepCell](https://github.com/vanvalenlab/deepcell-tf) segmentation and [QuPath](https://qupath.github.io/) measurements on Google Cloud Batch.
+This repository contains our tools & research for running [DeepCell](https://github.com/vanvalenlab/deepcell-tf) segmentation and [QuPath](https://qupath.github.io/) measurements on Google Cloud Batch (using [gbatchkit](https://github.com/rwc-io/gbatchkit-python)).
 
 Our results show an overall improvement from ~13 hours to ~10 minutes for segmenting & measuring a cell. The starting point was running on a laptop or colo machine, and our work ran on GCP Batch with some cloud-focused enhancements.
 
@@ -54,7 +54,7 @@ Upload this file somewhere to GCP storage. We put ours in the root of our workin
 
 ## Run segmentation & measurement
 
-To run DeepCell on input images then compute QuPath measurements, use the helper `scripts/segment-and-measure.py`. There are two ways to run this script: (1) running on a QuPath workspace, and (2) running on explicit paths.
+To run DeepCell on input images then compute QuPath measurements, use the helper `scripts/segment-and-measure.py`. Job submission uses Application Default Credentials (for local runs, ensure `gcloud auth application-default login` is configured). There are two ways to run this script: (1) running on a QuPath workspace, and (2) running on explicit paths.
 
 1. QuPath workspace: 
 
