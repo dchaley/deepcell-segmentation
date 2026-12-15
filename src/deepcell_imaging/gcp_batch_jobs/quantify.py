@@ -13,7 +13,6 @@ from deepcell_imaging.gcp_batch_jobs.types import (
     EnqueueQuantifyArgs,
     ServiceAccountConfig,
     NetworkInterfaceConfig,
-    ComputeConfig,
 )
 from deepcell_imaging.utils.cmdline import parse_compute_config
 
@@ -103,7 +102,6 @@ def make_quantify_job(
 
     json_str = BASE_QUANTIFY_JOB_TEMPLATE.format(
         container_image=container_image,
-        region=region,
         images_path=args.images_path,
         segmasks_path=args.segmasks_path,
         project_path=args.project_path,
@@ -116,11 +114,6 @@ def make_quantify_job(
     job = json.loads(json_str)
 
     compute_config = parse_compute_config(args.compute_config)
-    if not compute_config:
-        compute_config = ComputeConfig(
-            machine_type="n1-standard-8",
-            provisioning_model="SPOT",
-        )
 
     apply_allocation_policy(job, region, compute_config)
     apply_cloud_log_policy(job)

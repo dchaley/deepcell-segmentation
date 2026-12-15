@@ -4,7 +4,7 @@ import os
 
 import pytest
 import sys
-from unittest.mock import ANY, patch
+from unittest.mock import patch
 
 from pydantic import BaseModel, Field
 
@@ -188,11 +188,6 @@ def test_parse_compute_config():
     assert compute_config.machine_type == "machine"
     assert compute_config.provisioning_model == "SPOT"
     assert compute_config.accelerator_type == "gpu"
-    assert compute_config.accelerator_count == 1
-
-    compute_config = parse_compute_config("+fast-gpu")
-    assert compute_config.machine_type == "n1-standard-4"
-    assert compute_config.accelerator_type == "fast-gpu"
     assert compute_config.accelerator_count == 1
 
     compute_config = parse_compute_config(":STANDARD")

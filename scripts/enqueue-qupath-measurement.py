@@ -6,11 +6,10 @@ This script can be used to launch a QuPath job on its own, or as the last step
 of a segmentation job (effectively implementing dependencies).
 """
 
-import json
 import os
-import subprocess
-import tempfile
 import uuid
+
+from gbatchkit.jobs import submit_job
 
 import deepcell_imaging.gcp_logging
 import logging
@@ -19,7 +18,7 @@ from deepcell_imaging.gcp_batch_jobs.quantify import (
     make_quantify_job,
 )
 from deepcell_imaging.gcp_batch_jobs.types import EnqueueQuantifyArgs
-from deepcell_imaging.utils.cmdline import get_task_arguments, parse_compute_config
+from deepcell_imaging.utils.cmdline import get_task_arguments
 
 
 def main():
@@ -54,10 +53,6 @@ def main():
         service_account=env_config.service_account,
     )
 
-    job_json_file = tempfile.NamedTemporaryFile()
-    with open(job_json_file.name, "w") as f:
-        json.dump(job_json, f)
-
     # The batch job id must be unique, and can only contain lowercase letters,
     # numbers, and hyphens. It must also be 63 characters or fewer.
     # We're doing 62 to be safe.
@@ -66,10 +61,7 @@ def main():
     batch_job_id = "qupath-{}".format(str(uuid.uuid4()))
     batch_job_id = batch_job_id[0:62].lower()
 
-    cmd = "gcloud batch jobs submit {job_id} --location {location} --config {job_filename}".format(
-        job_id=batch_job_id, location=region, job_filename=job_json_file.name
-    )
-    subprocess.run(cmd, shell=True)
+    submit_job(job_json, batch_job_id, region)
 
     logger.info("Job submitted with ID: {}".format(batch_job_id))
 

@@ -26,7 +26,7 @@ jobs:
           pip install pytest pydantic 'smart_open[gcs]' google-cloud-storage \
             scipy scikit-image tifffile pandas JSON-log-formatter
           # Use the pin from requirements.txt so the version lives in one place.
-          pip install --pre "$(grep "^gbatchkit" requirements.txt)"
+          pip install "$(grep "^gbatchkit" requirements.txt)"
           pip install --no-deps --no-build-isolation -e .
 
       - name: Run tests
