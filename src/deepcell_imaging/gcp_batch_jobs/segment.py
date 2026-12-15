@@ -10,7 +10,7 @@ from gbatchkit.jobs import (
     set_job_environment_variable,
     add_networking_interface,
     add_service_account,
-    prepare_multitask_job,
+    assign_task_files,
 )
 
 from deepcell_imaging.gcp_batch_jobs.types import (
@@ -72,13 +72,14 @@ def create_segmenting_runnable(container_image: str, phase: str):
         raise ValueError(f"Invalid phase: {phase}")
 
     # The task arguments are provided via GBATCHKIT_ARGS_PATH, which
-    # prepare_multitask_job sets on each runnable.
+    # assign_task_files sets on each runnable.
     return {
+        "displayName": phase,
         "container": {
             "imageUri": container_image,
             "entrypoint": "python",
             "commands": [f"scripts/{phase}.py"],
-        }
+        },
     }
 
 
@@ -260,26 +261,25 @@ def build_segment_job_tasks(
     )
 
     # One runnable per phase, with the matching tasks (one per image).
-    phases = [
-        ("preprocess", preprocess_tasks),
-        ("predict", predict_tasks),
-        ("postprocess", postprocess_tasks),
-        ("predictions-to-geojson", geojson_tasks),
-        ("gather-benchmark", gather_benchmark_tasks),
-    ]
+    phase_tasks = {
+        "preprocess": preprocess_tasks,
+        "predict": predict_tasks,
+        "postprocess": postprocess_tasks,
+        "predictions-to-geojson": geojson_tasks,
+        "gather-benchmark": gather_benchmark_tasks,
+    }
 
     if visualize:
-        visualize_tasks = make_segment_visualize_tasks(
+        phase_tasks["visualize"] = make_segment_visualize_tasks(
             tasks, working_directory, "input_channels"
         )
-        phases.append(("visualize", visualize_tasks))
 
     json_str = BASE_MULTITASK_TEMPLATE.format(task_count=len(tasks))
 
     job = json.loads(json_str)
 
     job["taskGroups"][0]["taskSpec"]["runnables"] = [
-        create_segmenting_runnable(container_image, phase) for phase, _ in phases
+        create_segmenting_runnable(container_image, phase) for phase in phase_tasks
     ]
 
     if not compute_config:
@@ -319,16 +319,16 @@ def build_segment_job_tasks(
     if config:
         job.update(config)
 
-    # Writes one tasks file per runnable to the working directory, and points
-    # each runnable at its file with GBATCHKIT_ARGS_PATH. Must happen after all
-    # the runnables are in place.
-    prepare_multitask_job(
+    # Assigns one tasks file per named runnable in the working directory and sets
+    # GBATCHKIT_ARGS_PATH on each runnable without performing I/O. Must happen
+    # after all the runnables are in place.
+    task_files = assign_task_files(
         job,
         working_directory,
-        runnable_tasks=[phase_tasks for _, phase_tasks in phases],
+        runnable_tasks=phase_tasks,
     )
 
-    return {"job_definition": job}
+    return {"job_definition": job, "task_files": task_files}
 
 
 def make_segmentation_tasks(image_names, npz_root, npz_names, masks_output_root):

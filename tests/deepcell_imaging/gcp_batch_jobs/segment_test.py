@@ -4,7 +4,7 @@ import sys
 from unittest.mock import ANY, MagicMock, patch
 
 import google.auth.credentials
-from gbatchkit.jobs import submit_job
+from gbatchkit.jobs import submit_job, write_task_files
 from google.cloud import batch_v1
 
 from deepcell_imaging.gcp_batch_jobs.segment import (
@@ -61,8 +61,7 @@ def test_make_segmentation_tasks(_mock_npz_headers):
     ]
 
 
-@patch("gbatchkit.jobs.write_tasks")
-def test_build_segment_job_tasks(_mock_write_tasks):
+def test_build_segment_job_tasks():
     args = {
         "region": "a-region",
         "container_image": "an-image",
@@ -91,53 +90,68 @@ def test_build_segment_job_tasks(_mock_write_tasks):
                 "taskSpec": {
                     "runnables": [
                         {
+                            "displayName": "preprocess",
                             "container": {
                                 "imageUri": "an-image",
                                 "entrypoint": "python",
                                 "commands": ["scripts/preprocess.py"],
                             },
                             "environment": {
-                                "variables": {"GBATCHKIT_ARGS_PATH": ANY},
+                                "variables": {
+                                    "GBATCHKIT_ARGS_PATH": "a-directory/preprocess_tasks.json"
+                                },
                             },
                         },
                         {
+                            "displayName": "predict",
                             "container": {
                                 "imageUri": "an-image",
                                 "entrypoint": "python",
                                 "commands": ["scripts/predict.py"],
                             },
                             "environment": {
-                                "variables": {"GBATCHKIT_ARGS_PATH": ANY},
+                                "variables": {
+                                    "GBATCHKIT_ARGS_PATH": "a-directory/predict_tasks.json"
+                                },
                             },
                         },
                         {
+                            "displayName": "postprocess",
                             "container": {
                                 "imageUri": "an-image",
                                 "entrypoint": "python",
                                 "commands": ["scripts/postprocess.py"],
                             },
                             "environment": {
-                                "variables": {"GBATCHKIT_ARGS_PATH": ANY},
+                                "variables": {
+                                    "GBATCHKIT_ARGS_PATH": "a-directory/postprocess_tasks.json"
+                                },
                             },
                         },
                         {
+                            "displayName": "predictions-to-geojson",
                             "container": {
                                 "imageUri": "an-image",
                                 "entrypoint": "python",
                                 "commands": ["scripts/predictions-to-geojson.py"],
                             },
                             "environment": {
-                                "variables": {"GBATCHKIT_ARGS_PATH": ANY},
+                                "variables": {
+                                    "GBATCHKIT_ARGS_PATH": "a-directory/predictions-to-geojson_tasks.json"
+                                },
                             },
                         },
                         {
+                            "displayName": "gather-benchmark",
                             "container": {
                                 "imageUri": "an-image",
                                 "entrypoint": "python",
                                 "commands": ["scripts/gather-benchmark.py"],
                             },
                             "environment": {
-                                "variables": {"GBATCHKIT_ARGS_PATH": ANY},
+                                "variables": {
+                                    "GBATCHKIT_ARGS_PATH": "a-directory/gather-benchmark_tasks.json"
+                                },
                             },
                         },
                     ],
@@ -191,17 +205,20 @@ def test_build_segment_job_tasks(_mock_write_tasks):
 
     args["visualize"] = True
     job = build_segment_job_tasks(**args)
-    assert job["job_definition"]["taskGroups"][-1]["taskSpec"]["runnables"][-1][
-        "container"
-    ] == {
-        "imageUri": "an-image",
-        "entrypoint": "python",
-        "commands": ["scripts/visualize.py"],
+    assert job["job_definition"]["taskGroups"][-1]["taskSpec"]["runnables"][-1] == {
+        "displayName": "visualize",
+        "container": {
+            "imageUri": "an-image",
+            "entrypoint": "python",
+            "commands": ["scripts/visualize.py"],
+        },
+        "environment": {
+            "variables": {"GBATCHKIT_ARGS_PATH": "a-directory/visualize_tasks.json"},
+        },
     }
 
 
-@patch("gbatchkit.jobs.write_tasks")
-def test_segment_job_invariants(mock_write_tasks):
+def test_segment_job_invariants():
     """The Batch settings that must not change when swapping job helpers."""
     segmentation_tasks = [
         SegmentationTask(
@@ -212,7 +229,7 @@ def test_segment_job_invariants(mock_write_tasks):
         )
         for i in range(3)
     ]
-    job = build_segment_job_tasks(
+    built = build_segment_job_tasks(
         region="a-region",
         container_image="an-image",
         model_path="a-model",
@@ -226,7 +243,9 @@ def test_segment_job_invariants(mock_write_tasks):
             network="a-network", subnetwork="a-subnet", no_external_ip_address=True
         ),
         service_account=ServiceAccountConfig(email="sa@example.com", scopes=["s1"]),
-    )["job_definition"]
+    )
+    job = built["job_definition"]
+    task_files = built["task_files"]
 
     group = job["taskGroups"][0]
     spec = group["taskSpec"]
@@ -276,25 +295,36 @@ def test_segment_job_invariants(mock_write_tasks):
         "scopes": ["s1"],
     }
 
-    # One tasks file per runnable, each with its own GBATCHKIT_ARGS_PATH.
+    # One named tasks file per runnable, each with its own GBATCHKIT_ARGS_PATH.
+    expected_phases = [
+        "preprocess",
+        "predict",
+        "postprocess",
+        "predictions-to-geojson",
+        "gather-benchmark",
+        "visualize",
+    ]
     runnables = spec["runnables"]
     assert len(runnables) == 6
+    assert [r["displayName"] for r in runnables] == expected_phases
     args_paths = [
         r["environment"]["variables"]["GBATCHKIT_ARGS_PATH"] for r in runnables
     ]
-    assert len(set(args_paths)) == 6
+    assert args_paths == [
+        f"gs://bucket/jobs/a-job/{phase}_tasks.json" for phase in expected_phases
+    ]
     assert all(
         "--tasks_spec_uri" not in arg
         for r in runnables
         for arg in r["container"]["commands"]
     )
-    assert mock_write_tasks.call_count == 6
-    assert [c.args[1] for c in mock_write_tasks.call_args_list] == args_paths
-    assert all(len(c.args[0]) == 3 for c in mock_write_tasks.call_args_list)
+    assert len(task_files) == 6
+    assert [path for path, _ in task_files] == args_paths
+    assert all(len(tasks) == 3 for _, tasks in task_files)
 
 
 def test_segment_job_task_files_round_trip(tmp_path):
-    """Write real task files with prepare_multitask_job and read them back via get_task_arguments."""
+    """Assign task files without I/O, write them with write_task_files, and read them back via get_task_arguments."""
     segmentation_tasks = [
         SegmentationTask(
             input_channels_path=f"/channels/path/{i}",
@@ -309,7 +339,7 @@ def test_segment_job_task_files_round_trip(tmp_path):
         for i in range(2)
     ]
 
-    job = build_segment_job_tasks(
+    built = build_segment_job_tasks(
         region="us-central1",
         container_image="an-image",
         model_path="gs://bucket/model.tar.gz",
@@ -319,7 +349,11 @@ def test_segment_job_task_files_round_trip(tmp_path):
         working_directory=str(tmp_path),
         visualize=True,
         bigquery_benchmarking_table="proj.ds.tbl",
-    )["job_definition"]
+    )
+    job = built["job_definition"]
+
+    assert list(tmp_path.iterdir()) == []
+    write_task_files(built["task_files"])
 
     expected_phases = [
         ("preprocess", PreprocessArgs),
@@ -334,8 +368,10 @@ def test_segment_job_task_files_round_trip(tmp_path):
     assert len(runnables) == len(expected_phases)
 
     for runnable, (phase, args_cls) in zip(runnables, expected_phases):
+        assert runnable["displayName"] == phase
         assert runnable["container"]["commands"] == [f"scripts/{phase}.py"]
         args_path = runnable["environment"]["variables"]["GBATCHKIT_ARGS_PATH"]
+        assert args_path == f"{tmp_path}/{phase}_tasks.json"
 
         for task_index in range(2):
             env = {
@@ -376,9 +412,8 @@ def test_segment_job_task_files_round_trip(tmp_path):
                 assert parsed_args.image_uri == f"/channels/path/{task_index}"
 
 
-@patch("gbatchkit.jobs.write_tasks")
 @patch("gbatchkit.jobs.batch_v1.BatchServiceClient")
-def test_segment_job_batch_schema_and_submit(mock_client_cls, _mock_write_tasks):
+def test_segment_job_batch_schema_and_submit(mock_client_cls):
     """Validate the generated job against batch_v1.Job and submit_job up to the API call."""
     mock_client = mock_client_cls.return_value
     creds = MagicMock(spec=google.auth.credentials.Credentials)
@@ -408,6 +443,13 @@ def test_segment_job_batch_schema_and_submit(mock_client_cls, _mock_write_tasks)
 
     parsed_job = batch_v1.Job.from_json(json.dumps(job))
     assert parsed_job.task_groups[0].task_spec.compute_resource.memory_mib == 26000
+    assert [r.display_name for r in parsed_job.task_groups[0].task_spec.runnables] == [
+        "preprocess",
+        "predict",
+        "postprocess",
+        "predictions-to-geojson",
+        "gather-benchmark",
+    ]
 
     submit_job(
         job,

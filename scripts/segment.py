@@ -19,7 +19,7 @@ import smart_open
 from google.cloud import storage
 
 import deepcell_imaging.gcp_logging
-from gbatchkit.jobs import submit_job
+from gbatchkit.jobs import submit_job, write_task_files
 from deepcell_imaging.gcp_batch_jobs.segment import (
     make_segmentation_tasks,
     build_segment_job_tasks,
@@ -123,6 +123,9 @@ def main():
         networking_interface=env_config.networking_interface,
         visualize=args.visualize,
     )
+
+    logger.info("Uploading task files")
+    write_task_files(job["task_files"])
 
     logger.info("Submitting job to Batch")
     job_json = job["job_definition"]
