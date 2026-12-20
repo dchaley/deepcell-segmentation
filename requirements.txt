@@ -5,6 +5,7 @@ gs-fastcopy
 imagecodecs
 JSON-log-formatter
 numpy
+gbatchkit==1.0a12
 pydantic
 pytest
 rasterio
@@ -21,7 +22,7 @@ jupyter<2
 matplotlib
 opencv-python-headless<5
 pandas
-protobuf==5.29.6
+protobuf==4.25.9
 pydot<2
 scikit-image>=0.19.3
 scikit-learn
